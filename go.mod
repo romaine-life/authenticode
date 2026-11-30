@@ -1,4 +1,4 @@
-module github.com/romaine-life/authenticode
+module forgejo.romaine.life/romaine-life/authenticode
 
 go 1.26.1
 

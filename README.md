@@ -20,11 +20,11 @@ repositories of their own ([AGT-85](https://openproject.home.romaine.life/wp/AGT
 ## Using it
 
 ```text
-require github.com/romaine-life/authenticode v0.1.0
+require forgejo.romaine.life/romaine-life/authenticode v0.1.1
 ```
 
 ```go
-import "github.com/romaine-life/authenticode"
+import "forgejo.romaine.life/romaine-life/authenticode"
 
 if ok, err := authenticode.Installed(thumb); err == nil && !ok {
 	err = authenticode.Install(pfx, password, thumb)
