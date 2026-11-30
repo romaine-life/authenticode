@@ -27,7 +27,7 @@ require forgejo.romaine.life/romaine-life/authenticode v0.1.1
 import "forgejo.romaine.life/romaine-life/authenticode"
 
 if ok, err := authenticode.Installed(thumb); err == nil && !ok {
-	err = authenticode.Install(pfx, password, thumb)
+    err = authenticode.Install(pfx, password, thumb)
 }
 ```
 
