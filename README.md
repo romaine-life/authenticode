@@ -31,9 +31,42 @@ if ok, err := authenticode.Installed(thumb); err == nil && !ok {
 }
 ```
 
+**Rust** (`authenticode`, by git tag): a Go module and a Rust crate (`rust/`) with the same
+behavior, taken as [logline](https://forgejo.romaine.life/romaine-life/logline) is. The Go goes
+when its last Go importer has converted
+([ATT-52](https://openproject.home.romaine.life/wp/ATT-52)). Like the Go, the crate is empty
+off Windows.
+
+```toml
+authenticode = { git = "https://forgejo.romaine.life/romaine-life/authenticode", tag = "v0.1.2" }
+```
+
+```rust
+if authenticode::installed(&thumb) == Ok(false) {
+    authenticode::install(&pfx, &password, &thumb)?;
+}
+authenticode::sign(&exe)?;
+```
+
+| Go | Rust |
+| --- | --- |
+| `Subject` | `SUBJECT` |
+| `Install(pfx, password, thumbprint)` | `install(&pfx, &password, &thumbprint)` |
+| `Installed(thumbprint)`, `Remove(thumbprint)` | `installed(&thumbprint)`, `remove(&thumbprint)` |
+| `Sign(file)` | `sign(path)` |
+| `Thumbprint(der)` | `thumbprint(&der)` |
+
+Errors read as the Go's, Windows' messages included. A certificate is read as Go's
+`x509.ParseCertificate` reads it to choose the signing one: a negative serial number, an RSA
+key that isn't positive, or an elliptic curve Go doesn't know makes it unreadable, as in Go;
+Go's check that a curve key's point lies on its curve is not made. Measured against the Go
+with one throwaway certificate: the 511 certificates in this PC's user and machine stores read
+the same (5 unreadable to both), the 30 installs, checks, signings and removals give the same
+answers, and the programs each signs are byte-identical.
+
 ## Testing
 
-`go test ./...` on Windows. The install-and-sign test makes a throwaway certificate, installs
+`go test ./...` and `cargo test` on Windows. The install-and-sign test makes a throwaway certificate, installs
 it in the user's store the way home-sync installs the at-terminal one, signs a program with it
 and removes the certificate and its key after. It skips in CI, whose runner can't hold a user
 key, and in an elevated process.

@@ -1,0 +1,21 @@
+[package]
+name = "authenticode"
+version = "0.1.0"
+edition = "2024"
+description = "Signs Windows programs on a home PC with the at-terminal certificate, as the Go package does"
+license = "MIT"
+repository = "https://forgejo.romaine.life/romaine-life/authenticode"
+publish = false
+
+# Windows only, as the Go package is: elsewhere the crate is empty.
+[target.'cfg(windows)'.dependencies]
+# A certificate's thumbprint, as Go's crypto/sha1 takes it.
+sha1 = "0.10.6"
+# A certificate read as Go's x509.ParseCertificate reads it, for its name and dates.
+x509-cert = { version = "0.2.5", default-features = false }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_Diagnostics_Debug"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+# The test reads its own integrity level, as the Go test does.
+windows-sys = { version = "0.61.2", features = ["Win32_Security"] }
+tempfile = "3.27.0"
