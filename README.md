@@ -9,7 +9,9 @@ carries, so a local build is signed as a release is
 - `install(&pfx, &password, &thumbprint)`: puts the certificate in the user's own store
   (`CurrentUser\My`) with its private key marked non-exportable. home-sync does this on every
   home PC.
-- `installed(&thumbprint)` and `remove(&thumbprint)`: whether it is there, and taking it out.
+- `installed(&thumbprint)` and `remove(&thumbprint)`: whether it is there with a private key
+  that opens, and taking it out. A certificate whose key container is gone isn't installed, so
+  home-sync installs it again ([SES-976](https://openproject.home.romaine.life/wp/SES-976)).
 - `sign(path)`: signs an exe or dll with it. [sign-build](https://forgejo.romaine.life/romaine-life/sign-build)
   runs this on a local build.
 - `thumbprint(&der)`: a certificate's SHA-1 thumbprint, as Windows shows it.

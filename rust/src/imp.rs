@@ -8,15 +8,17 @@ use std::time::SystemTime;
 use sha1::{Digest, Sha1};
 use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::Security::Cryptography::{
-    CALG_SHA_256, CERT_CONTEXT, CERT_KEY_PROV_INFO_PROP_ID, CERT_STORE_ADD_REPLACE_EXISTING,
-    CERT_STORE_PROV_SYSTEM, CERT_STORE_READONLY_FLAG, CERT_SYSTEM_STORE_CURRENT_USER,
+    CALG_SHA_256, CERT_CONTEXT, CERT_KEY_PROV_INFO_PROP_ID, CERT_KEY_SPEC, CERT_NCRYPT_KEY_SPEC,
+    CERT_STORE_ADD_REPLACE_EXISTING, CERT_STORE_PROV_SYSTEM, CERT_STORE_READONLY_FLAG,
+    CERT_SYSTEM_STORE_CURRENT_USER, CRYPT_ACQUIRE_ALLOW_NCRYPT_KEY_FLAG, CRYPT_ACQUIRE_SILENT_FLAG,
     CRYPT_INTEGER_BLOB, CRYPT_USER_KEYSET, CertAddCertificateContextToStore, CertCloseStore,
     CertDeleteCertificateFromStore, CertDuplicateCertificateContext, CertEnumCertificatesInStore,
-    CertFreeCertificateContext, CertGetCertificateContextProperty, CertOpenStore, HCERTSTORE,
-    PFXImportCertStore, SIGNER_CERT, SIGNER_CERT_0, SIGNER_CERT_POLICY_CHAIN, SIGNER_CERT_STORE,
-    SIGNER_CERT_STORE_INFO, SIGNER_CONTEXT, SIGNER_FILE_INFO, SIGNER_NO_ATTR,
-    SIGNER_SIGNATURE_INFO, SIGNER_SUBJECT_FILE, SIGNER_SUBJECT_INFO, SIGNER_SUBJECT_INFO_0,
-    SignerFreeSignerContext, SignerSignEx2,
+    CertFreeCertificateContext, CertGetCertificateContextProperty, CertOpenStore,
+    CryptAcquireCertificatePrivateKey, CryptReleaseContext, HCERTSTORE,
+    HCRYPTPROV_OR_NCRYPT_KEY_HANDLE, NCryptFreeObject, PFXImportCertStore, SIGNER_CERT,
+    SIGNER_CERT_0, SIGNER_CERT_POLICY_CHAIN, SIGNER_CERT_STORE, SIGNER_CERT_STORE_INFO,
+    SIGNER_CONTEXT, SIGNER_FILE_INFO, SIGNER_NO_ATTR, SIGNER_SIGNATURE_INFO, SIGNER_SUBJECT_FILE,
+    SIGNER_SUBJECT_INFO, SIGNER_SUBJECT_INFO_0, SignerFreeSignerContext, SignerSignEx2,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::{
     FORMAT_MESSAGE_ARGUMENT_ARRAY, FORMAT_MESSAGE_FROM_SYSTEM, FORMAT_MESSAGE_IGNORE_INSERTS,
@@ -139,6 +141,40 @@ fn has_private_key(c: *const CERT_CONTEXT) -> bool {
     r != 0 && n > 0
 }
 
+/// Whether the certificate's private key opens, silently: a certificate can still name a
+/// key container that is gone (upstairspc's profile deletion, SES-976), and signing with it
+/// then fails with 0x80092006. The key is opened and freed here, not cached on the context.
+fn key_opens(c: *const CERT_CONTEXT) -> bool {
+    let mut key: HCRYPTPROV_OR_NCRYPT_KEY_HANDLE = 0;
+    let mut spec: CERT_KEY_SPEC = 0;
+    let mut free = 0;
+    // SAFETY: a live context; the out-parameters are this frame's.
+    let ok = unsafe {
+        CryptAcquireCertificatePrivateKey(
+            c,
+            CRYPT_ACQUIRE_SILENT_FLAG | CRYPT_ACQUIRE_ALLOW_NCRYPT_KEY_FLAG,
+            null(),
+            &mut key,
+            &mut spec,
+            &mut free,
+        )
+    };
+    if ok == 0 || key == 0 {
+        return false;
+    }
+    if free != 0 {
+        // SAFETY: a handle this call opened and the caller is to free, of the kind spec says.
+        unsafe {
+            if spec == CERT_NCRYPT_KEY_SPEC {
+                NCryptFreeObject(key);
+            } else {
+                CryptReleaseContext(key, 0);
+            }
+        }
+    }
+    true
+}
+
 fn open_my(flags: u32) -> Result<Store, Error> {
     let name: Vec<u16> = "My\0".encode_utf16().collect();
     // SAFETY: the provider takes the store's name as a NUL-ended wide string.
@@ -176,13 +212,14 @@ fn each(store: &Store, mut f: impl FnMut(*const CERT_CONTEXT) -> bool) -> Option
     }
 }
 
-/// Whether the user's store holds the certificate with this thumbprint and its private
-/// key.
+/// Whether the user's store holds the certificate with this thumbprint and a private key
+/// that opens. A certificate whose key is gone isn't installed, so home-sync installs it
+/// again.
 pub fn installed(thumb: &str) -> Result<bool, Error> {
     let store = open_my(CERT_STORE_READONLY_FLAG)?;
     // SAFETY: each hands f live contexts.
     let found = each(&store, |c| {
-        same(&thumbprint(unsafe { der(c) }), thumb) && has_private_key(c)
+        same(&thumbprint(unsafe { der(c) }), thumb) && has_private_key(c) && key_opens(c)
     });
     Ok(found.is_some())
 }

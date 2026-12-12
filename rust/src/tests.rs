@@ -40,51 +40,67 @@ fn powershell(script: &str) -> String {
     text.trim().to_string()
 }
 
-/// A throwaway certificate's PFX goes into the user's store the way home-sync installs the
-/// at-terminal one, and a program is signed with it and carries that certificate's
-/// signature. The certificate and its key are removed after.
-#[test]
-fn install_and_sign() {
+/// Why a test that makes a throwaway key can't run here, if it can't.
+fn no_user_key() -> Option<&'static str> {
     if low_integrity() {
         // Windows refuses a low-integrity process (a test built in an agent-writable folder)
         // creating a key; home-sync installs from medium or high.
-        eprintln!("skipped: needs a medium-integrity process to create the throwaway key");
-        return;
+        return Some("needs a medium-integrity process to create the throwaway key");
     }
     if std::env::var("FORGEJO_ACTIONS").as_deref() == Ok("true")
         || std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true")
     {
         // The Windows runner logs on with no password (S4U), and Windows won't let such a
         // logon create or use a key in the user's store; sign-build doesn't sign there.
-        eprintln!("skipped: CI's runner can't hold a user key");
-        return;
+        return Some("CI's runner can't hold a user key");
     }
+    None
+}
+
+/// Removes the throwaway certificate, and the key it names, from the user's store.
+struct Cleanup(String);
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        let _ = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &format!(
+                r"Get-ChildItem Cert:\CurrentUser\My | Where-Object Thumbprint -eq '{}' | ForEach-Object {{ Remove-Item -LiteralPath $_.PSPath -DeleteKey -ErrorAction SilentlyContinue; Remove-Item -LiteralPath $_.PSPath -ErrorAction SilentlyContinue }}",
+                self.0
+            )])
+            .status();
+    }
+}
+
+/// A throwaway code-signing certificate's PFX (password "pw"), its thumbprint and subject,
+/// with nothing of it left in the user's store.
+fn throwaway_pfx(dir: &std::path::Path) -> (Vec<u8>, String, String) {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
     let subject = format!("authenticode-rust-test-{nanos}");
-    let dir = tempfile::tempdir().unwrap();
-    let pfx_file = dir.path().join("test.pfx");
+    let pfx_file = dir.join("test.pfx");
     // Made exportable only to write the PFX, then deleted with its key before install.
     // One line: powershell.exe -Command runs only a script's first line.
     let thumb = powershell(&format!(
         r"$c = New-SelfSignedCertificate -Subject 'CN={subject}' -Type CodeSigningCert -CertStoreLocation Cert:\CurrentUser\My -KeyExportPolicy Exportable -NotAfter (Get-Date).AddDays(1); try {{ Export-PfxCertificate -Cert $c -FilePath '{}' -Password (ConvertTo-SecureString -String 'pw' -Force -AsPlainText) -ErrorAction Stop | Out-Null }} finally {{ Remove-Item -LiteralPath ('Cert:\CurrentUser\My\' + $c.Thumbprint) -DeleteKey }}; $c.Thumbprint",
         pfx_file.display()
     ));
-    struct Cleanup(String);
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            let _ = Command::new("powershell.exe")
-                .args(["-NoProfile", "-NonInteractive", "-Command", &format!(
-                    r"Get-ChildItem Cert:\CurrentUser\My | Where-Object Thumbprint -eq '{}' | ForEach-Object {{ Remove-Item -LiteralPath $_.PSPath -DeleteKey }}",
-                    self.0
-                )])
-                .status();
-        }
+    (std::fs::read(&pfx_file).unwrap(), thumb, subject)
+}
+
+/// A throwaway certificate's PFX goes into the user's store the way home-sync installs the
+/// at-terminal one, and a program is signed with it and carries that certificate's
+/// signature. The certificate and its key are removed after.
+#[test]
+fn install_and_sign() {
+    if let Some(why) = no_user_key() {
+        eprintln!("skipped: {why}");
+        return;
     }
+    let dir = tempfile::tempdir().unwrap();
+    let (pfx, thumb, subject) = throwaway_pfx(dir.path());
     let _cleanup = Cleanup(thumb.clone());
-    let pfx = std::fs::read(&pfx_file).unwrap();
 
     assert_eq!(installed(&thumb), Ok(false), "installed before install");
     assert!(
@@ -97,6 +113,7 @@ fn install_and_sign() {
     );
     install(&pfx, "pw", &thumb).unwrap();
     assert_eq!(installed(&thumb), Ok(true), "not installed after install");
+
     let out = powershell(&format!(
         r"(Get-Item Cert:\CurrentUser\My\{thumb}).PrivateKey -ne $null; try {{ $k = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey((Get-Item Cert:\CurrentUser\My\{thumb})); [Convert]::ToBase64String($k.ExportPkcs8PrivateKey()).Length }} catch {{ 'not exportable' }}"
     ));
@@ -120,6 +137,40 @@ fn install_and_sign() {
             && !got.contains("HashMismatch")
             && !got.contains("NotSigned"),
         "signature: {got}"
+    );
+}
+
+/// The certificate stays and its key is gone, as upstairspc's profile deletion left the
+/// at-terminal one (SES-976), where signing failed with 0x80092006 and home-sync, reading
+/// it as installed, never put the key back: that isn't installed, and an install over it
+/// puts the key back. One install only, so no other container holds a copy of the key.
+#[test]
+fn a_certificate_whose_key_is_gone_is_not_installed() {
+    if let Some(why) = no_user_key() {
+        eprintln!("skipped: {why}");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let (pfx, thumb, _) = throwaway_pfx(dir.path());
+    let _cleanup = Cleanup(thumb.clone());
+    install(&pfx, "pw", &thumb).unwrap();
+    assert_eq!(installed(&thumb), Ok(true), "not installed after install");
+
+    // certutil deletes the container the certificate names, by its name and provider.
+    let gone = powershell(&format!(
+        r"$o = certutil -user -store My {thumb}; $n = ($o | Select-String 'Key Container = (.+)').Matches[0].Groups[1].Value.Trim(); $p = ($o | Select-String 'Provider = (.+)').Matches[0].Groups[1].Value.Trim(); certutil -user -csp $p -delkey $n | Out-Null; $a = certutil -user -store My {thumb}; if (-not ($a -match 'Cert Hash')) {{ 'certificate gone' }} elseif ($a -match 'Missing stored keyset') {{ 'key gone' }} else {{ 'key still there' }}"
+    ));
+    assert_eq!(gone, "key gone", "deleting the key alone");
+    assert_eq!(
+        installed(&thumb),
+        Ok(false),
+        "a certificate whose key is gone reads as installed"
+    );
+    install(&pfx, "pw", &thumb).unwrap();
+    assert_eq!(
+        installed(&thumb),
+        Ok(true),
+        "not installed after installing over the lost key"
     );
 }
 
